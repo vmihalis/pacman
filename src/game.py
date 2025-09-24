@@ -20,6 +20,8 @@ from .settings import (
     PELLET_SCORE,
     POWER_PELLET,
     POWER_PELLET_SCORE,
+    RAGE_MODE_DURATION,
+    RAGE_SPEED_MULTIPLIER,
     SCORE_PANEL_HEIGHT,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
@@ -160,6 +162,10 @@ class Game:
         self.mode_index = 0
         self.frightened_active = False
         self.frightened_timer = 0.0
+        self.rage_active = False
+        self.rage_timer = 0.0
+        self.rage_pending = False
+        self.rage_resume_mode: GhostMode = GhostMode.SCATTER
 
         self._load_fonts()
         self.audio = AudioManager()
@@ -227,6 +233,8 @@ class Game:
         self._update_ghost_releases()
         self.frightened_active = False
         self.frightened_timer = 0.0
+        self._stop_rage_mode()
+        self.rage_pending = False
         self.ghost_eaten_streak = 0
         self.elapsed_state_time = 0.0
 
@@ -373,6 +381,7 @@ class Game:
         self._update_ghosts(dt)
         self._update_score_popups(dt)
         self._update_pellet_flashes(dt)
+        self._update_rage_mode(dt)
 
         if self.maze.remaining_pellets() == 0 and self.state == GameState.PLAYING:
             self.audio.play_victory()
@@ -384,6 +393,9 @@ class Game:
             self.frightened_timer -= dt
             if self.frightened_timer <= 0:
                 self._exit_frightened_mode()
+            return
+
+        if self.rage_active:
             return
 
         if not self.mode_schedule:
@@ -404,7 +416,10 @@ class Game:
             return
         blinky = self._get_ghost(settings.BLINKY)
         for ghost in self.ghosts:
-            ghost.set_speeds(self.level.ghost_speed, self.level.frightened_speed)
+            base_speed = self.level.ghost_speed
+            if self.rage_active:
+                base_speed *= RAGE_SPEED_MULTIPLIER
+            ghost.set_speeds(base_speed, self.level.frightened_speed)
             ghost.update(dt, self.pacman, blinky)
         self._check_pacman_ghost_collisions()
     def _register_pellet_eaten(self) -> None:
@@ -474,9 +489,11 @@ class Game:
 
 
     def _enter_frightened_mode(self, duration: float) -> None:
+        self._stop_rage_mode()
         self.frightened_active = True
         self.frightened_timer = duration
         self.ghost_eaten_streak = 0
+        self.rage_pending = True
         for ghost in self.ghosts:
             ghost.become_frightened(duration)
 
@@ -487,6 +504,33 @@ class Game:
             ghost.set_base_mode(self.global_mode)
             if ghost.mode == GhostMode.FRIGHTENED:
                 ghost.mode = self.global_mode
+        if self.rage_pending:
+            self._start_rage_mode()
+
+    def _start_rage_mode(self) -> None:
+        if not self.ghosts:
+            return
+        self.rage_pending = False
+        self.rage_active = True
+        self.rage_timer = RAGE_MODE_DURATION
+        self.rage_resume_mode = self.global_mode
+        for ghost in self.ghosts:
+            ghost.set_base_mode(GhostMode.CHASE)
+
+    def _stop_rage_mode(self) -> None:
+        if not self.rage_active:
+            return
+        self.rage_active = False
+        self.rage_timer = 0.0
+        for ghost in self.ghosts:
+            ghost.set_base_mode(self.rage_resume_mode)
+
+    def _update_rage_mode(self, dt: float) -> None:
+        if not self.rage_active:
+            return
+        self.rage_timer -= dt
+        if self.rage_timer <= 0:
+            self._stop_rage_mode()
 
     def _check_pacman_ghost_collisions(self) -> None:
         if not self.pacman or not self.pacman.alive:
