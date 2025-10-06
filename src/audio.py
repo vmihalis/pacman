@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import struct
 import wave
 from typing import Dict
@@ -26,20 +27,48 @@ class AudioManager:
             "siren": pygame.mixer.Channel(1),
             "effects": pygame.mixer.Channel(2),
             "voice": pygame.mixer.Channel(3),
+            "intro": pygame.mixer.Channel(4),
         }
 
-        self.sounds = {
-            "wakka_a": self._generate_tone([420], 90, volume=0.22),
-            "wakka_b": self._generate_tone([520], 90, volume=0.22),
-            "power": self._generate_tone([210, 260], 420, volume=0.28),
-            "fruit": self._generate_tone([880], 220, volume=0.3),
-            "ghost": self._generate_tone([1320], 200, volume=0.3),
-            "death": self._generate_sweep(700, 280, 900, volume=0.35),
-            "victory": self._generate_melody([(660, 180), (880, 180), (990, 220)], volume=0.3),
-            "siren_normal": self._generate_loop([320, 340], 420, volume=0.18),
-            "siren_fast": self._generate_loop([480, 520], 300, volume=0.18),
-            "siren_frightened": self._generate_loop([180], 520, volume=0.18),
+        # Try to load original audio files
+        assets_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets")
+
+        self.sounds = {}
+
+        # Load original Pac-Man audio files if available
+        audio_files = {
+            "chomp": "pacman_chomp.wav",
+            "death": "pacman_death.wav",
+            "ghost": "pacman_eatghost.wav",
+            "intro": "pacman_beginning.wav",
         }
+
+        for key, filename in audio_files.items():
+            filepath = os.path.join(assets_dir, filename)
+            if os.path.exists(filepath):
+                try:
+                    self.sounds[key] = pygame.mixer.Sound(filepath)
+                except pygame.error:
+                    pass
+
+        # Generate synthetic sounds for missing files or fallbacks
+        if "chomp" not in self.sounds:
+            self.sounds["wakka_a"] = self._generate_tone([420], 90, volume=0.22)
+            self.sounds["wakka_b"] = self._generate_tone([520], 90, volume=0.22)
+        if "power" not in self.sounds:
+            self.sounds["power"] = self._generate_tone([210, 260], 420, volume=0.28)
+        if "fruit" not in self.sounds:
+            self.sounds["fruit"] = self._generate_tone([880], 220, volume=0.3)
+        if "ghost" not in self.sounds:
+            self.sounds["ghost_synth"] = self._generate_tone([1320], 200, volume=0.3)
+        if "death" not in self.sounds:
+            self.sounds["death_synth"] = self._generate_sweep(700, 280, 900, volume=0.35)
+
+        # Always generate these sounds
+        self.sounds["victory"] = self._generate_melody([(660, 180), (880, 180), (990, 220)], volume=0.3)
+        self.sounds["siren_normal"] = self._generate_loop([320, 340], 420, volume=0.18)
+        self.sounds["siren_fast"] = self._generate_loop([480, 520], 300, volume=0.18)
+        self.sounds["siren_frightened"] = self._generate_loop([180], 520, volume=0.18)
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
         if muted:
@@ -49,49 +78,58 @@ class AudioManager:
     def play_wakka_step(self) -> None:
         if not self.enabled or self.muted:
             return
-        key = "wakka_a" if self.wakka_toggle else "wakka_b"
-        self.wakka_toggle = not self.wakka_toggle
-        self.channels["wakka"].play(self.sounds[key])
+        # Use original chomp sound if available, otherwise use synthetic wakka
+        if "chomp" in self.sounds:
+            self.channels["wakka"].play(self.sounds["chomp"])
+        else:
+            key = "wakka_a" if self.wakka_toggle else "wakka_b"
+            self.wakka_toggle = not self.wakka_toggle
+            self.channels["wakka"].play(self.sounds[key])
 
     def play_power_pellet(self) -> None:
-        self._play_effect("power")
+        # Disable power pellet sound - only use original audio files
+        pass
 
     def play_ghost_eaten(self) -> None:
-        self._play_effect("ghost")
+        if not self.enabled or self.muted:
+            return
+        # Use original ghost eaten sound if available, otherwise use synthetic
+        sound_key = "ghost" if "ghost" in self.sounds else "ghost_synth"
+        if sound_key in self.sounds:
+            self.channels["effects"].play(self.sounds[sound_key])
 
     def play_fruit(self) -> None:
-        self._play_effect("fruit")
+        # Disable fruit sound - only use original audio files
+        pass
 
     def play_death(self) -> None:
         if not self.enabled or self.muted:
             return
         self.channels["wakka"].stop()
         self.stop_siren()
-        self.channels["voice"].play(self.sounds["death"], fade_ms=50)
+        # Use original death sound if available, otherwise use synthetic
+        sound_key = "death" if "death" in self.sounds else "death_synth"
+        if sound_key in self.sounds:
+            self.channels["voice"].play(self.sounds[sound_key], fade_ms=50)
+
+    def play_intro(self) -> None:
+        if not self.enabled or self.muted:
+            return
+        # Play intro music if available
+        if "intro" in self.sounds:
+            self.channels["intro"].play(self.sounds["intro"])
 
     def play_victory(self) -> None:
+        # Disable victory sound - only use original audio files
         if not self.enabled or self.muted:
             return
         self.channels["wakka"].stop()
         self.stop_siren()
-        self.channels["voice"].play(self.sounds["victory"], fade_ms=50)
 
     def update_siren(self, *, active: bool, frightened: bool, pellet_ratio: float) -> None:
-        if not self.enabled:
-            return
-        if self.muted:
-            self.stop_siren()
-            return
-        if not active:
-            self.stop_siren()
-            return
-        key = "siren_frightened" if frightened else ("siren_fast" if pellet_ratio < 0.3 else "siren_normal")
-        if key == self.current_siren_key:
-            return
-        sound = self.sounds.get(key)
-        if sound:
-            self.channels["siren"].play(sound, loops=-1, fade_ms=100)
-            self.current_siren_key = key
+        # Disable siren sounds - only use original audio files
+        self.stop_siren()
+        return
 
     def stop_siren(self) -> None:
         if not self.enabled:

@@ -60,6 +60,24 @@ GHOST_CONFIG: Dict[str, Dict[str, object]] = {
     },
 }
 
+# Additional ghosts for 2-player mode
+GHOST_CONFIG_2P: Dict[str, Dict[str, object]] = {
+    settings.SUE: {
+        "start": (11, 15),
+        "home": (11, 15),
+        "delay": 3.5,
+        "inside": True,
+        "pellet_threshold": GHOST_PELLET_RELEASES.get(settings.SUE),
+    },
+    settings.FUNKY: {
+        "start": (15, 15),
+        "home": (15, 15),
+        "delay": 6.5,
+        "inside": True,
+        "pellet_threshold": GHOST_PELLET_RELEASES.get(settings.FUNKY),
+    },
+}
+
 
 @dataclass
 class ScorePopUp:
@@ -134,6 +152,7 @@ class Game:
         self.running = True
 
         self.state = GameState.SPLASH
+        self.num_players = 1  # 1 or 2 players
         self.level = LevelTuning()
         self.font: Optional[pygame.font.Font] = None
         self.small_font: Optional[pygame.font.Font] = None
@@ -141,12 +160,16 @@ class Game:
 
         self.maze: Optional[Maze] = None
         self.pacman: Optional[Pacman] = None
+        self.pacman2: Optional[Pacman] = None
         self.ghosts: List[Ghost] = []
 
         self.score = 0
         self.high_score = 0
         self.lives = 3
+        self.score2 = 0
+        self.lives2 = 3
         self.pending_extra_life = True
+        self.pending_extra_life2 = True
         self.ghost_eaten_streak = 0
         self.score_popups: List[ScorePopUp] = []
         self.pellet_flashes: List[Tuple[pygame.math.Vector2, float]] = []
@@ -173,6 +196,7 @@ class Game:
         if hasattr(self.audio, "set_muted"):
             self.audio.set_muted(self.audio_muted)
         self.previous_pac_tile = (0, 0)
+        self.previous_pac2_tile = (0, 0)
         self.mute_button_rect = pygame.Rect(SCREEN_WIDTH - 140, 10, 120, 26)
         self._initialize_game_objects()
 
@@ -187,8 +211,14 @@ class Game:
 
     def _initialize_game_objects(self) -> None:
         self.maze = Maze()
-        self.pacman = Pacman(self.maze)
+        self.pacman = Pacman(self.maze, control_scheme="arrows")
+        if self.num_players == 2:
+            self.pacman2 = Pacman(self.maze, control_scheme="wasd")
+        else:
+            self.pacman2 = None
         self.ghosts = []
+
+        # Add standard ghosts
         for name, config in GHOST_CONFIG.items():
             ghost = Ghost(
                 name=name,
@@ -203,6 +233,24 @@ class Game:
             )
             ghost.set_speeds(self.level.ghost_speed, self.level.frightened_speed)
             self.ghosts.append(ghost)
+
+        # Add extra ghosts for 2-player mode
+        if self.num_players == 2:
+            for name, config in GHOST_CONFIG_2P.items():
+                ghost = Ghost(
+                    name=name,
+                    color=settings.GHOST_COLORS[name],
+                    maze=self.maze,
+                    scatter_target=settings.SCATTER_TARGETS[name],
+                    start_tile=config["start"],
+                    home_tile=config["home"],
+                    release_delay=config["delay"],
+                    starts_inside=config["inside"],
+                    pellet_threshold=config.get("pellet_threshold"),
+                )
+                ghost.set_speeds(self.level.ghost_speed, self.level.frightened_speed)
+                self.ghosts.append(ghost)
+
         self._prepare_level(reset_maze=True)
 
     def _prepare_level(self, *, reset_maze: bool) -> None:
@@ -226,6 +274,11 @@ class Game:
         self.pacman.set_speed(self.level.pacman_speed)
         self.pacman.make_invulnerable(settings.RESPAWN_INVULNERABILITY)
         self.previous_pac_tile = self.pacman.current_tile()
+        if self.pacman2:
+            self.pacman2.reset(full=reset_maze)
+            self.pacman2.set_speed(self.level.pacman_speed)
+            self.pacman2.make_invulnerable(settings.RESPAWN_INVULNERABILITY)
+            self.previous_pac2_tile = self.pacman2.current_tile()
         for ghost in self.ghosts:
             ghost.set_speeds(self.level.ghost_speed, self.level.frightened_speed)
             ghost.reset(level_reset=reset_maze)
@@ -268,11 +321,15 @@ class Game:
     def _start_new_game(self) -> None:
         self.score = 0
         self.lives = 3
+        self.score2 = 0
+        self.lives2 = 3
         self.pending_extra_life = True
+        self.pending_extra_life2 = True
         self.level = LevelTuning()
         self.ghost_eaten_streak = 0
         self._reset_mode_cycle()
         self._prepare_level(reset_maze=True)
+        self.audio.play_intro()
         self.state = GameState.READY
         self.elapsed_state_time = 0.0
 
@@ -300,15 +357,34 @@ class Game:
                     self.running = False
                     continue
                 if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                    if self.state in {GameState.SPLASH, GameState.GAME_OVER}:
+                    if self.state == GameState.SPLASH:
+                        self.state = GameState.PLAYER_SELECT
+                        self.elapsed_state_time = 0.0
+                        continue
+                    if self.state == GameState.GAME_OVER:
+                        self.state = GameState.PLAYER_SELECT
+                        self.elapsed_state_time = 0.0
+                        continue
+                if self.state == GameState.PLAYER_SELECT:
+                    if event.key == pygame.K_1:
+                        self.num_players = 1
+                        self._initialize_game_objects()
+                        self._start_new_game()
+                        continue
+                    if event.key == pygame.K_2:
+                        self.num_players = 2
+                        self._initialize_game_objects()
                         self._start_new_game()
                         continue
                 if event.key == pygame.K_p:
                     self._toggle_pause()
                     continue
 
-            if self.pacman and self.state in {GameState.PLAYING, GameState.READY, GameState.PAUSED}:
-                self.pacman.handle_input(event)
+            if self.state in {GameState.PLAYING, GameState.READY, GameState.PAUSED}:
+                if self.pacman:
+                    self.pacman.handle_input(event)
+                if self.pacman2:
+                    self.pacman2.handle_input(event)
 
     def _toggle_audio(self) -> None:
         if not getattr(self.audio, "enabled", False):
@@ -357,6 +433,7 @@ class Game:
         if not self.pacman or not self.maze:
             return
 
+        # Update Player 1
         self.pacman.set_speed(self.level.pacman_speed)
         self.pacman.update(dt)
 
@@ -368,13 +445,33 @@ class Game:
 
         tile_consumed = self.pacman.consume_tile()
         if tile_consumed == settings.PELLET:
-            self._add_score(PELLET_SCORE)
+            self._add_score(PELLET_SCORE, player=1)
             self._register_pellet_eaten()
         elif tile_consumed == POWER_PELLET:
-            self._add_score(POWER_PELLET_SCORE)
+            self._add_score(POWER_PELLET_SCORE, player=1)
             self._register_pellet_eaten()
             self.audio.play_power_pellet()
             self._enter_frightened_mode(self.level.power_pellet_duration)
+
+        # Update Player 2
+        if self.pacman2:
+            self.pacman2.set_speed(self.level.pacman_speed)
+            self.pacman2.update(dt)
+
+            if self.pacman2.alive and not self.pacman2.dying:
+                current_tile = self.pacman2.current_tile()
+                if current_tile != self.previous_pac2_tile:
+                    self.previous_pac2_tile = current_tile
+
+            tile_consumed2 = self.pacman2.consume_tile()
+            if tile_consumed2 == settings.PELLET:
+                self._add_score(PELLET_SCORE, player=2)
+                self._register_pellet_eaten()
+            elif tile_consumed2 == POWER_PELLET:
+                self._add_score(POWER_PELLET_SCORE, player=2)
+                self._register_pellet_eaten()
+                self.audio.play_power_pellet()
+                self._enter_frightened_mode(self.level.power_pellet_duration)
 
         self._update_mode_timers(dt)
         self._update_fruit(dt)
@@ -412,15 +509,48 @@ class Game:
             ghost.set_base_mode(self.global_mode)
 
     def _update_ghosts(self, dt: float) -> None:
-        if not self.pacman:
+        # Choose which player to target based on who's alive
+        target_pacman = None
+        if self.pacman and self.pacman.alive and not self.pacman.dying:
+            target_pacman = self.pacman
+        elif self.pacman2 and self.pacman2.alive and not self.pacman2.dying:
+            target_pacman = self.pacman2
+        elif self.pacman and self.pacman.alive:
+            target_pacman = self.pacman
+        elif self.pacman2 and self.pacman2.alive:
+            target_pacman = self.pacman2
+
+        if not target_pacman:
             return
+
         blinky = self._get_ghost(settings.BLINKY)
         for ghost in self.ghosts:
             base_speed = self.level.ghost_speed
             if self.rage_active:
                 base_speed *= RAGE_SPEED_MULTIPLIER
             ghost.set_speeds(base_speed, self.level.frightened_speed)
-            ghost.update(dt, self.pacman, blinky)
+
+            # In 2-player mode, target the closest alive player
+            if self.num_players == 2:
+                closest = target_pacman
+                min_dist = float('inf')
+
+                if self.pacman and self.pacman.alive and not self.pacman.dying:
+                    dist = (ghost.position - self.pacman.position).length()
+                    if dist < min_dist:
+                        min_dist = dist
+                        closest = self.pacman
+
+                if self.pacman2 and self.pacman2.alive and not self.pacman2.dying:
+                    dist = (ghost.position - self.pacman2.position).length()
+                    if dist < min_dist:
+                        min_dist = dist
+                        closest = self.pacman2
+
+                ghost.update(dt, closest, blinky)
+            else:
+                ghost.update(dt, target_pacman, blinky)
+
         self._check_pacman_ghost_collisions()
     def _register_pellet_eaten(self) -> None:
         self.pellets_eaten += 1
@@ -533,40 +663,71 @@ class Game:
             self._stop_rage_mode()
 
     def _check_pacman_ghost_collisions(self) -> None:
-        if not self.pacman or not self.pacman.alive:
-            return
-        pac_pos = self.pacman.position
-        pac_radius = self.pacman.radius
-        for ghost in self.ghosts:
-            if ghost.mode == GhostMode.EATEN:
-                continue
-            distance = (pac_pos - ghost.position).length()
-            if distance <= (pac_radius + ghost.radius) * 0.9:
-                if ghost.mode == GhostMode.FRIGHTENED:
-                    self._ghost_eaten(ghost)
-                elif not self.pacman.invulnerable:
-                    self._on_pacman_caught()
+        # Check Player 1 collisions
+        if self.pacman and self.pacman.alive:
+            pac_pos = self.pacman.position
+            pac_radius = self.pacman.radius
+            for ghost in self.ghosts:
+                if ghost.mode == GhostMode.EATEN:
+                    continue
+                distance = (pac_pos - ghost.position).length()
+                if distance <= (pac_radius + ghost.radius) * 0.9:
+                    if ghost.mode == GhostMode.FRIGHTENED:
+                        self._ghost_eaten(ghost, player=1)
+                    elif not self.pacman.invulnerable:
+                        self._on_pacman_caught(player=1)
 
-    def _ghost_eaten(self, ghost: Ghost) -> None:
+        # Check Player 2 collisions
+        if self.pacman2 and self.pacman2.alive:
+            pac_pos = self.pacman2.position
+            pac_radius = self.pacman2.radius
+            for ghost in self.ghosts:
+                if ghost.mode == GhostMode.EATEN:
+                    continue
+                distance = (pac_pos - ghost.position).length()
+                if distance <= (pac_radius + ghost.radius) * 0.9:
+                    if ghost.mode == GhostMode.FRIGHTENED:
+                        self._ghost_eaten(ghost, player=2)
+                    elif not self.pacman2.invulnerable:
+                        self._on_pacman_caught(player=2)
+
+    def _ghost_eaten(self, ghost: Ghost, player: int = 1) -> None:
         ghost.eaten()
         self.ghost_eaten_streak += 1
         points = settings.FRIGHTENED_GHOST_BASE * (2 ** (self.ghost_eaten_streak - 1))
-        self._add_score(points)
+        self._add_score(points, player=player)
         self.score_popups.append(
             ScorePopUp(str(points), pygame.math.Vector2(ghost.position))
         )
         self.audio.play_ghost_eaten()
 
-    def _on_pacman_caught(self) -> None:
-        if self.state != GameState.PLAYING or not self.pacman:
+    def _on_pacman_caught(self, player: int = 1) -> None:
+        if self.state != GameState.PLAYING:
             return
-        if self.pacman.dying:
-            return
-        self.pacman.start_death()
-        self.audio.play_death()
-        self.lives -= 1
-        self.state = GameState.LIFE_LOST
-        self.elapsed_state_time = 0.0
+
+        if player == 1 and self.pacman:
+            if self.pacman.dying:
+                return
+            self.pacman.start_death()
+            self.audio.play_death()
+            self.lives -= 1
+            # In 2-player mode, only trigger LIFE_LOST if both players are dead or out of lives
+            if self.num_players == 2:
+                if self.lives <= 0 and (not self.pacman2 or self.lives2 <= 0 or not self.pacman2.alive):
+                    self.state = GameState.LIFE_LOST
+                    self.elapsed_state_time = 0.0
+            else:
+                self.state = GameState.LIFE_LOST
+                self.elapsed_state_time = 0.0
+        elif player == 2 and self.pacman2:
+            if self.pacman2.dying:
+                return
+            self.pacman2.start_death()
+            self.lives2 -= 1
+            # Check if both players are out
+            if self.lives2 <= 0 and (not self.pacman or self.lives <= 0 or not self.pacman.alive):
+                self.state = GameState.LIFE_LOST
+                self.elapsed_state_time = 0.0
 
     def _get_ghost(self, name: str) -> Optional[Ghost]:
         for ghost in self.ghosts:
@@ -592,22 +753,36 @@ class Game:
                 self.state = GameState.READY
             self.elapsed_state_time = 0.0
 
-    def _add_score(self, value: int) -> None:
-        self.score += value
-        if self.score > self.high_score:
-            self.high_score = self.score
-        if self.pending_extra_life and self.score >= settings.EXTRA_LIFE_SCORE:
-            self.lives += 1
-            self.pending_extra_life = False
-            if self.pacman:
-                self.score_popups.append(
-                    ScorePopUp("1UP", pygame.math.Vector2(self.pacman.position))
-                )
+    def _add_score(self, value: int, player: int = 1) -> None:
+        if player == 1:
+            self.score += value
+            if self.score > self.high_score:
+                self.high_score = self.score
+            if self.pending_extra_life and self.score >= settings.EXTRA_LIFE_SCORE:
+                self.lives += 1
+                self.pending_extra_life = False
+                if self.pacman:
+                    self.score_popups.append(
+                        ScorePopUp("1UP", pygame.math.Vector2(self.pacman.position))
+                    )
+        else:  # player == 2
+            self.score2 += value
+            if self.score2 > self.high_score:
+                self.high_score = self.score2
+            if self.pending_extra_life2 and self.score2 >= settings.EXTRA_LIFE_SCORE:
+                self.lives2 += 1
+                self.pending_extra_life2 = False
+                if self.pacman2:
+                    self.score_popups.append(
+                        ScorePopUp("2UP", pygame.math.Vector2(self.pacman2.position))
+                    )
 
     def _draw(self) -> None:
         self.screen.fill(BLACK)
         if self.state == GameState.SPLASH:
             self._draw_splash()
+        elif self.state == GameState.PLAYER_SELECT:
+            self._draw_player_select()
         else:
             self._draw_gameplay()
             if self.state == GameState.GAME_OVER:
@@ -624,6 +799,25 @@ class Game:
         prompt_rect = prompt.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 20))
         self.screen.blit(prompt, prompt_rect)
 
+    def _draw_player_select(self) -> None:
+        if not self.font or not self.small_font:
+            return
+        title = self.font.render("SELECT PLAYERS", True, UI_TEXT_COLOR)
+        rect = title.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 - 60))
+        self.screen.blit(title, rect)
+
+        option1 = self.small_font.render("Press 1 for 1 Player", True, UI_TEXT_COLOR)
+        option1_rect = option1.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2))
+        self.screen.blit(option1, option1_rect)
+
+        option2 = self.small_font.render("Press 2 for 2 Players", True, UI_TEXT_COLOR)
+        option2_rect = option2.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 40))
+        self.screen.blit(option2, option2_rect)
+
+        controls = self.small_font.render("P1: Arrows  P2: WASD", True, (180, 180, 180))
+        controls_rect = controls.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 90))
+        self.screen.blit(controls, controls_rect)
+
     def _draw_gameplay(self) -> None:
         self._draw_hud()
         if self.maze:
@@ -635,6 +829,8 @@ class Game:
             ghost.draw(self.screen, target)
         if self.pacman:
             self.pacman.draw(self.screen)
+        if self.pacman2:
+            self.pacman2.draw(self.screen)
         for pos, timer in self.pellet_flashes:
             intensity = max(0.0, min(1.0, timer / 0.2))
             radius = max(1, int((settings.TILE_SIZE // 3) * intensity))
@@ -665,35 +861,65 @@ class Game:
             progress = min(1.0, self.elapsed_state_time / 3.0)
             icon_x = int(settings.TILE_SIZE + progress * (SCREEN_WIDTH - 2 * settings.TILE_SIZE))
             icon_y = center_y + settings.TILE_SIZE
-            self._draw_pacman_icon((icon_x, icon_y), settings.TILE_SIZE // 2, (1, 0))
+            self._draw_pacman_icon((icon_x, icon_y), settings.TILE_SIZE // 2, (1, 0), settings.YELLOW)
 
     def _draw_hud(self) -> None:
         if not self.font or not self.small_font:
             return
         hud_rect = pygame.Rect(0, 0, SCREEN_WIDTH, SCORE_PANEL_HEIGHT)
         pygame.draw.rect(self.screen, BLACK, hud_rect)
-        score_text = self.small_font.render(f"SCORE {self.score:06d}", True, UI_TEXT_COLOR)
-        high_text = self.small_font.render(
-            f"HIGH {max(self.high_score, self.score):06d}", True, UI_TEXT_COLOR
-        )
-        level_text = self.small_font.render(f"LEVEL {self.level.level}", True, UI_TEXT_COLOR)
-        self.screen.blit(score_text, (20, 10))
-        self.screen.blit(high_text, (SCREEN_WIDTH // 2 - high_text.get_width() // 2, 10))
-        self.screen.blit(level_text, (SCREEN_WIDTH - level_text.get_width() - 20, 10))
+
+        if self.num_players == 2:
+            # Two player HUD
+            p1_score = self.small_font.render(f"P1 {self.score:05d}", True, settings.YELLOW)
+            p2_score = self.small_font.render(f"P2 {self.score2:05d}", True, settings.GREEN)
+            high_text = self.small_font.render(f"HIGH {self.high_score:05d}", True, UI_TEXT_COLOR)
+            level_text = self.small_font.render(f"LV{self.level.level}", True, UI_TEXT_COLOR)
+
+            self.screen.blit(p1_score, (10, 10))
+            self.screen.blit(p2_score, (10, 32))
+            self.screen.blit(high_text, (SCREEN_WIDTH // 2 - high_text.get_width() // 2, 10))
+            self.screen.blit(level_text, (SCREEN_WIDTH - level_text.get_width() - 10, 20))
+        else:
+            # Single player HUD
+            score_text = self.small_font.render(f"SCORE {self.score:06d}", True, UI_TEXT_COLOR)
+            high_text = self.small_font.render(
+                f"HIGH {max(self.high_score, self.score):06d}", True, UI_TEXT_COLOR
+            )
+            level_text = self.small_font.render(f"LEVEL {self.level.level}", True, UI_TEXT_COLOR)
+            self.screen.blit(score_text, (20, 10))
+            self.screen.blit(high_text, (SCREEN_WIDTH // 2 - high_text.get_width() // 2, 10))
+            self.screen.blit(level_text, (SCREEN_WIDTH - level_text.get_width() - 20, 10))
+
         self._draw_audio_toggle()
 
     def _draw_lives_icons(self) -> None:
-        count = max(0, self.lives - 1)
-        if count <= 0:
-            return
         radius = max(8, settings.TILE_SIZE // 2 - 4)
         y = SCREEN_HEIGHT - radius - 10
-        for i in range(count):
-            x = 40 + i * (radius * 2 + 12)
-            self._draw_pacman_icon((x, y), radius, (-1, 0))
 
-    def _draw_pacman_icon(self, center: Tuple[int, int], radius: int, direction: Tuple[int, int]) -> None:
-        pygame.draw.circle(self.screen, settings.YELLOW, center, radius)
+        if self.num_players == 2:
+            # Player 1 lives (yellow, left side)
+            count1 = max(0, self.lives - 1)
+            for i in range(count1):
+                x = 20 + i * (radius * 2 + 8)
+                self._draw_pacman_icon((x, y), radius, (-1, 0), settings.YELLOW)
+
+            # Player 2 lives (green, right side)
+            count2 = max(0, self.lives2 - 1)
+            for i in range(count2):
+                x = SCREEN_WIDTH - 20 - i * (radius * 2 + 8)
+                self._draw_pacman_icon((x, y), radius, (1, 0), settings.GREEN)
+        else:
+            # Single player lives
+            count = max(0, self.lives - 1)
+            for i in range(count):
+                x = 40 + i * (radius * 2 + 12)
+                self._draw_pacman_icon((x, y), radius, (-1, 0), settings.YELLOW)
+
+    def _draw_pacman_icon(self, center: Tuple[int, int], radius: int, direction: Tuple[int, int], color: Tuple[int, int, int] = None) -> None:
+        if color is None:
+            color = settings.YELLOW
+        pygame.draw.circle(self.screen, color, center, radius)
         facing = pygame.math.Vector2(direction)
         if facing.length_squared() == 0:
             facing = pygame.math.Vector2(1, 0)
